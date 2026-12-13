@@ -1,0 +1,21 @@
+# Модели (десятки ГБ) — качаются через ./q4 fetch
+models/
+*.gguf
+*.gguf_file
+
+# Собранные бинарники — собираются через ./q4 build
+bin/
+engine/build-*/
+engine/build/
+
+# Замеры и логи — у каждого свои
+results/*
+!results/.gitkeep
+
+# Сам движок — клонируется отдельно (см. README)
+engine/
+
+# Мусор
+__pycache__/
+*.pyc
+.DS_Store

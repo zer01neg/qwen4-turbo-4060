@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  q4 — главный лаунчер
+#  Использование:
+#    ./q4 run                 # запуск с рекомендованным профилем
+#    ./q4 run --profile longctx
+#    ./q4 run --ctx 16384 --n-cpu-moe 18
+#    ./q4 doctor              # диагностика железа и сборки
+#    ./q4 fetch               # скачать квант
+#    ./q4 bench               # сравнить профили и записать таблицу
+# ============================================================================
+set -uo pipefail
+
+Q4_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export Q4_ROOT
+. "$Q4_ROOT/config/config.sh"
+. "$Q4_ROOT/lib/hw.sh"
+. "$Q4_ROOT/lib/plan.sh"
+. "$Q4_ROOT/lib/profiles.sh"
+
+CK="\033[1;36m"; OK="\033[1;32m"; WR="\033[1;33m"; ER="\033[1;31m"; D="\033[0;37m"; N="\033[0m"
+log()  { printf "${CK}[q4]${N} %s\n" "$*"; }
+ok()   { printf "${OK}[ok]${N} %s\n" "$*"; }
+warn() { printf "${WR}[warn]${N} %s\n" "$*"; }
+err()  { printf "${ER}[err]${N} %s\n" "$*" >&2; }
+
+# ---------------------------------------------------------------------------
+#  Пути
+# ---------------------------------------------------------------------------
+q4_bin_dir() {
+    local c
+    for c in "$Q4_ROOT/bin/linux-cuda" "$Q4_ROOT/bin/linux-cpu" "$Q4_ROOT/engine/build-cuda/bin" "$Q4_ROOT/engine/build-cpu/bin"; do
+        [ -x "$c/llama-server" ] && { echo "$c"; return 0; }
+    done
+    return 1
+}
+
+q4_model_files() {
+    # Возвращает путь к _первому_ шарду кванта.
+    # Поддерживает как split-файлы (00001-of-00002), так и одиночный .gguf.
+    local dir="$Q4_ROOT/models/$Q4_QUANT"
+    [ -d "$dir" ] || return 1
+    local f
+    f=$(find "$dir" -maxdepth 1 -name '*-00001-of-*.gguf' 2>/dev/null | sort | head -1)
+    if [ -n "$f" ]; then echo "$f"; return 0; fi
+    # одиночный файл (не .gguf_file и не mmproj)
+    f=$(find "$dir" -maxdepth 1 -name '*.gguf' ! -name 'mmproj*' ! -name '*-0000*-of-*' 2>/dev/null | sort | head -1)
+    [ -n "$f" ] && echo "$f"
+}
+
+# ---------------------------------------------------------------------------
+#  doctor — диагностика
+# ---------------------------------------------------------------------------
+cmd_doctor() {
+    q4_hw_autotune
+    local bin; bin=$(q4_bin_dir) || bin=""
+    echo
+    printf "${CK}=== QWEN4-TURBO-4060 : ДИАГНОСТИКА ===${N}\n"
+    echo
+    echo "--- Железо ---"
+    printf "  GPU      : %s\n" "${Q4_DETECTED_GPU:-нет}"
+    printf "  VRAM     : %s MB\n" "${Q4_DETECTED_VRAM:-0}"
+    if [ "${Q4_DETECTED_VRAM:-0}" -gt 0 ]; then
+        printf "  CC       : %s (сборка: sm_%s)\n" "${Q4_DETECTED_CC}" "$(printf '%s' "$Q4_DETECTED_CC" | tr -d '.')"
+    else
+        printf "  CC       : неизвестен (сборка: sm_89 — дефолт для 4060)\n"
+    fi
+    printf "  Драйвер  : %s\n" "${Q4_DETECTED_DRIVER:-?}"
+    printf "  RAM      : %s MB (~%s GB)\n" "${Q4_DETECTED_RAM:-0}" "$(( ${Q4_DETECTED_RAM:-0} / 1024 ))"
+    printf "  CPU      : %s потоков\n" "${Q4_DETECTED_THREADS:-?}"
+
+    # Точная проверка CUDA: nvidia-smi часто врёт в контейнерах/песочницах.
+    # cuInit() — то, что реально использует движок.
+    if [ "${Q4_DETECTED_VRAM:-0}" -le 0 ]; then
+        local cu
+        cu=$(python3 - <<'PY' 2>/dev/null
+import ctypes, ctypes.util
+p = ctypes.util.find_library('cuda')
+if not p:
+    print('no-lib'); raise SystemExit
+try:
+    r = ctypes.CDLL(p).cuInit(0)
+    print({0:'ok', 100:'no-device', 3:'not-init'}.get(r, f'err{r}'))
+except Exception:
+    print('fail')
+PY
+)
+        case "$cu" in
+            ok)        printf "  CUDA     : устройство найдено (nvidia-smi молчит — это норма в контейнере)\n" ;;
+            no-device) printf "  CUDA     : libcuda есть, но УСТРОЙСТВ НЕТ (CUDA_ERROR_NO_DEVICE)\n"
+                       printf "             → нет /dev/nvidia0 и /dev/nvidiactl. Перезапусти без --gpus-sandbox или пробрось их\n" ;;
+            no-lib)    printf "  CUDA     : libcuda не найдена (драйвер не установлен?)\n" ;;
+            *)         printf "  CUDA     : не удалось проверить (%s)\n" "$cu" ;;
+        esac
+    fi
+    echo
+    echo "--- Движок ---"
+    if [ -n "$bin" ]; then
+        ok "бинарники: $bin"
+        printf "  версия   : %s\n" "$("$bin/llama-server" --version 2>&1 | head -1)"
+        local devs
+        devs=$("$bin/llama-server" --list-devices 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g')
+        printf "  бекенды  : %s\n" "$devs"
+        # Самая частая проблема: CUDA-сборка есть, но устройство не видно
+        if echo "$devs" | grep -qi 'none\|cpu only'; then
+            case "$bin" in
+                *linux-cuda*)
+                    warn "это CUDA-сборка, но GPU не видна — проверь драйвер и /dev/nvidia*" ;;
+                *linux-cpu*)
+                    warn "сейчас CPU-сборка. Для GPU: ./q4 build cuda" ;;
+            esac
+        fi
+    else
+        err "бинарники не найдены. Собери: ./q4 build"
+    fi
+    echo
+    echo "--- Модель ---"
+    local f; f=$(q4_model_files)
+    if [ -n "$f" ]; then
+        ok "квант $Q4_QUANT найден"
+        local t e
+        t=$(q4_mib_of "$Q4_ROOT/models/$Q4_QUANT"); e=$(q4_engram_mib_of "$Q4_ROOT/models/$Q4_QUANT")
+        printf "  всего    : %s MiB (~%s GB)\n" "$t" "$(( t / 1024 ))"
+        printf "  engram   : %s MiB (~%s GB)\n" "$e" "$(( e / 1024 ))"
+        q4_plan_compute "$Q4_DETECTED_VRAM" "$Q4_DETECTED_RAM" 0 "$t" "$e"
+        echo
+        q4_plan_report
+    else
+        warn "квант $Q4_QUANT не найден — скачай: ./q4 fetch"
+    fi
+    echo
+    echo "--- Рекомендация ---"
+    printf "  профиль  : %s\n" "$Q4_AUTO_PROFILE"
+}
+
+# ---------------------------------------------------------------------------
+#  run — запуск сервера
+# ---------------------------------------------------------------------------
+cmd_run() {
+    local profile="$Q4_PROFILE" ctx="" ncpu="" par=1
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --profile) profile="$2"; shift 2 ;;
+            --ctx|--ctx-size|-c) ctx="$2"; shift 2 ;;
+            --n-cpu-moe) ncpu="$2"; shift 2 ;;
+            --parallel|-np) par="$2"; shift 2 ;;
+            *) shift ;;
+        esac
+    done
+    q4_hw_autotune
+
+    local bin; bin=$(q4_bin_dir) || { err "нет бинарников — ./q4 build"; return 1; }
+    local first; first=$(q4_model_files) || true
+    if [ -z "$first" ]; then err "нет модели $Q4_QUANT — ./q4 fetch"; return 1; fi
+    export Q4_MODEL_FIRST="$first"     # нужно профилю для проверки MTP
+
+    local dir="$Q4_ROOT/models/$Q4_QUANT"
+    local total engram
+    total=$(q4_mib_of "$dir"); engram=$(q4_engram_mib_of "$dir")
+    q4_plan_compute "$Q4_DETECTED_VRAM" "$Q4_DETECTED_RAM" 0 "$total" "$engram"
+
+    # Авто-подбор раскладки MoE, если не задан руками
+    # На 8GB используем стратегию Unsloth: --cpu-moe + --moe-cache-mib.
+    # Она лучше статического --n-cpu-moe, потому что решение принимается
+    # на каждом токене (горячие эксперты остаются в VRAM).
+    if [ -z "$ncpu" ]; then
+        if [ "${Q4_DETECTED_VRAM:-0}" -gt 0 ] && [ "${Q4_DETECTED_VRAM:-0}" -lt 12000 ]; then
+            ncpu="cache"
+            log "раскладка: --cpu-moe + MoE-кэш (стратегия для ${Q4_DETECTED_VRAM} MiB VRAM)"
+        elif [ "${Q4_PLAN_GPU_MOE:-0}" -gt 0 ]; then
+            ncpu=$(q4_plan_n_cpu_moe $(( total - engram )) "$Q4_PLAN_GPU_MOE")
+            log "авто --n-cpu-moe = $ncpu ($Q4_PLAN_GPU_MOE MiB экспертов в VRAM)"
+        else
+            ncpu=20
+            log "VRAM не определён — дефолт --n-cpu-moe = 20 из 40"
+        fi
+    fi
+
+    # Собираем аргументы
+    local -a args
+    mapfile -t args < <(q4_profile_args "$profile" "${ctx:-32768}" "$ncpu" "$par")
+
+    # --ctx-size задан в профиле; пользовательский --ctx важнее
+    if [ -n "$ctx" ]; then
+        local -a fixed=(); local skip=0
+        for ((i=0;i<${#args[@]};i++)); do
+            if [ "$skip" = 1 ]; then skip=0; continue; fi
+            if [ "${args[i]}" = "--ctx-size" ]; then skip=1; continue; fi
+            fixed+=("${args[i]}")
+        done
+        args=("${fixed[@]}" --ctx-size "$ctx")
+    fi
+
+    # Остальные шары подключаем через --ple (alias --shard)
+    local -a shards=()
+    while IFS= read -r f; do shards+=( --ple "$f" ); done < <(find "$dir" -maxdepth 1 -name '*.gguf' ! -name "$(basename "$first")" | sort)
+
+    log "профиль=$profile  ctx=$(printf '%s ' "${args[@]}" | grep -o 'ctx-size [0-9]*' || echo '?')"
+    log "сервер: http://$Q4_HOST:$Q4_PORT  (ключ: $Q4_API_KEY)"
+    log "модель: $first"
+
+    cd "$Q4_ROOT"
+    exec "$bin/llama-server" \
+        --model "$first" \
+        "${shards[@]}" \
+        "${args[@]}" \
+        "$@"
+}
+
+# ---------------------------------------------------------------------------
+#  остальное
+# ---------------------------------------------------------------------------
+cmd_help() {
+    cat <<EOF
+q4 — форк llama.cpp под Qwen4-35B-A3B на RTX 4060 8GB + i5-12400 + 32GB RAM
+
+  ./q4 doctor          диагностика: GPU, RAM, сборка, модель, план памяти
+  ./q4 build [cuda]    собрать движок (cuda = под sm_89)
+  ./q4 build prebuilt  скачать готовый CUDA-бинарник (если сборка не идёт)
+  ./q4 fetch [quant]   скачать квант (дефолт $Q4_QUANT)
+  ./q4 run             запустить сервер
+  ./q4 bench           замерить tok/s по профилям
+  ./q4 compare         дефолт vs форк — честное сравнение с цифрами
+  ./q4 tune            подобрать размер MoE-кэша под своё железо
+  ./q4 sweep           широкий перебор конфигураций
+  ./q4 matrix          матрица конфигураций (для тонкой настройки)
+  ./q4 layout          план размещения весов под твой VRAM
+  ./q4 memtest         замерить полосу RAM (влияет на decode)
+  ./q4 info            таблица квантов и что реально влезет
+EOF
+}
+
+main() {
+    local cmd="${1:-help}"; shift || true
+    case "$cmd" in
+        doctor) cmd_doctor "$@" ;;
+        run|serve) cmd_run "$@" ;;
+        build) exec "$Q4_ROOT/scripts/build.sh" "$@" ;;
+        fetch) exec "$Q4_ROOT/scripts/fetch.sh" "$@" ;;
+        bench) exec "$Q4_ROOT/scripts/bench.sh" "$@" ;;
+        compare) exec "$Q4_ROOT/scripts/compare.sh" "$@" ;;
+        tune)   exec "$Q4_ROOT/scripts/tune.sh" "$@" ;;
+        sweep)  exec "$Q4_ROOT/scripts/sweep.sh" "$@" ;;
+        matrix) exec "$Q4_ROOT/scripts/matrix.sh" "$@" ;;
+        layout) exec "$Q4_ROOT/scripts/layout.sh" "$@" ;;
+        iso)    exec "$Q4_ROOT/scripts/iso.sh" "$@" ;;
+        memtest) exec "$Q4_ROOT/scripts/memtest.sh" "$@" ;;
+        info)  exec "$Q4_ROOT/scripts/info.sh" "$@" ;;
+        *) cmd_help ;;
+    esac
+}
+
+main "$@"

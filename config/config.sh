@@ -1,0 +1,49 @@
+# ============================================================================
+#  qwen4-turbo-4060 — единая точка правды для всех настроек
+#  Всё, что зависит от ТВОЕГО железа, живёт здесь. Правишь тут -> меняется всё.
+#  Цель: Qwen4-35B-A3B (MoE 3B active) на i5-12400 + 32GB DDR4 + RTX 4060 8GB
+# ============================================================================
+
+# --- Железо (можно переопределить через окружение) -------------------------
+export Q4_GPU_VRAM_MB="${Q4_GPU_VRAM_MB:-8188}"        # RTX 4060 = 8 GB (реально ~7.99 GiB)
+export Q4_HOST_RAM_MB="${Q4_HOST_RAM_MB:-31000}"        # 32 GB минус ОС
+# GB/s, пропускная способность DDR4 dual-channel. 3200 -> 51.2, 2666 -> 42.6
+# ЗАМЕРЬ и впиши свой: scripts/bench_membw.sh  (это главный множитель tg t/s)
+export Q4_RAM_BW_GBS="${Q4_RAM_BW_GBS:-48}"
+
+# i5-12400: 6 P-ядер / 12 потоков, БЕЗ E-ядер -> 12 потоков это честный выбор
+# ЗАМЕРЕНО: 8 потоков лучше 11 и 12 на offload-MoE (лишние дерутся за FPU).
+# -t 6 и -t 12 вообще приводят к падению. 8 = 4 физ.ядра + HT.
+export Q4_THREADS="${Q4_THREADS:-8}"
+export Q4_THREADS_BATCH="${Q4_THREADS_BATCH:-8}"
+# ubatch <= 8 включает MoE-кэш ВНУТРИ CUDA-графа (max_in_graph=8 в движке).
+# Это главный источник прироста: без остановок графа и синхронизаций.
+export Q4_UBATCH="${Q4_UBATCH:-8}"
+# Размер MoE-кэша экспертов в VRAM. auto = подобрать под контекст.
+# Зависимость (замерено): ctx 16k -> 4096; ctx 32k -> 3584 (4096 даёт OOM);
+# ctx 64k -> 2048. Можно задать числом, чтобы перебить авто.
+export Q4_MOE_CACHE="${Q4_MOE_CACHE:-auto}"
+export Q4_CPU_MASK="${Q4_CPU_MASK:-}"                   # пусто = авто; для 12400 не нужно
+
+# --- Модель ---------------------------------------------------------------
+export Q4_REPO="${Q4_REPO:-unsloth/Qwen4-35B-A3B-GGUF}"
+export Q4_QUANT="${Q4_QUANT:-UD-IQ2_M}"                # дефолт под 8GB+32GB, см. профили
+export Q4_MODEL_DIR="$Q4_ROOT/models"
+
+# --- Профиль --------------------------------------------------------------
+export Q4_PROFILE="${Q4_PROFILE:-balanced}"
+
+# --- Токенайзер / сэмплинг (официальные рекомендации Qwen) ----------------
+# thinking: temp 1.0, top_p 0.95, top_k 20 | non-thinking: 0.7 / 0.80 / 20 / pp 1.5
+export Q4_TEMP="1.0"
+export Q4_TOP_P="0.95"
+export Q4_TOP_K="20"
+export Q4_MIN_P="0.0"
+export Q4_PRESENCE_PENALTY="0.0"
+export Q4_REASONING_EFFORT="high"                       # xhigh|high|low|off
+
+# --- Сервер ---------------------------------------------------------------
+export Q4_HOST="127.0.0.1"
+export Q4_PORT="8080"
+export Q4_API_KEY="${Q4_API_KEY:-sk-local-qwen4}"
+export Q4_LOG_DIR="$Q4_ROOT/results"
