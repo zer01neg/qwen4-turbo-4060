@@ -144,6 +144,12 @@ cmd_run() {
             --ctx|--ctx-size|-c) ctx="$2"; shift 2 ;;
             --n-cpu-moe) ncpu="$2"; shift 2 ;;
             --parallel|-np) par="$2"; shift 2 ;;
+            --effort|--reasoning-effort) export Q4_REASONING_EFFORT="$2"; shift 2 ;;
+            --thinking)    export Q4_ENABLE_THINKING="$2"; shift 2 ;;
+            --preserve)    export Q4_PRESERVE_THINKING="$2"; shift 2 ;;
+            --budget)      export Q4_THINK_BUDGET="$2"; shift 2 ;;
+            --nothink)     export Q4_REASONING_EFFORT=off; shift ;;
+            --think)       export Q4_REASONING_EFFORT=high; shift ;;
             *) shift ;;
         esac
     done
@@ -219,6 +225,10 @@ q4 — форк llama.cpp под Qwen4-35B-A3B на RTX 4060 8GB + i5-12400 + 32
   ./q4 build prebuilt  скачать готовый CUDA-бинарник (если сборка не идёт)
   ./q4 fetch [quant]   скачать квант (дефолт $Q4_QUANT)
   ./q4 run             запустить сервер
+     --effort LEVEL    сколько думать: xhigh|high|low|off
+     --nothink         выключить мышление (== --effort off)
+     --preserve BOOL   хранить рассуждения между ходами
+     --budget N        лимит токенов на размышление
   ./q4 bench           замерить tok/s по профилям
   ./q4 compare         дефолт vs форк — честное сравнение с цифрами
   ./q4 tune            подобрать размер MoE-кэша под своё железо

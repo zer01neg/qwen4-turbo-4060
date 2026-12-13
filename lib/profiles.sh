@@ -178,9 +178,60 @@ q4_profile_args() {
         actual_mtp=0
     fi
 
-    # --- сэмплинг: официальные рекоменды Qwen для thinking-режима ---
-    A+=( --temp "$Q4_TEMP" --top-p "$Q4_TOP_P" --top-k "$Q4_TOP_K" )
-    A+=( --min-p "$Q4_MIN_P" --presence-penalty "$Q4_PRESENCE_PENALTY" )
+    # --- Мышление (thinking / reasoning) ---------------------------------
+    # Шаблон Qwen4 понимает три параметра, они передаются через kwargs,
+    # а --reasoning-effort llama.cpp сам транслирует в reasoning_effort.
+    local eff="${Q4_REASONING_EFFORT:-high}"
+    A+=( --reasoning-effort "$eff" )
+
+    # Формат: deepseek -> рассуждения в отдельном поле reasoning_content,
+    # не смешиваются с ответом. none -> остаются в тексте.
+    [ -n "${Q4_REASONING_FORMAT:-}" ] && A+=( --reasoning-format "$Q4_REASONING_FORMAT" )
+
+    # Бюджет на размышление: -1 безлимит, 0 сразу закончить, N токенов
+    [ -n "${Q4_THINK_BUDGET:-}" ] && A+=( --reasoning-budget "$Q4_THINK_BUDGET" )
+    [ -n "${Q4_THINK_BUDGET_MSG:-}" ] && A+=( --reasoning-budget-message "$Q4_THINK_BUDGET_MSG" )
+
+    # enable_thinking / preserve_thinking шаблон принимает только через kwargs.
+    # Собираем JSON надёжно, а не sed-ом.
+    local send_enable="${Q4_ENABLE_THINKING:-}"
+    local send_preserve="${Q4_PRESERVE_THINKING:-}"
+
+    # КРИТИЧНО: llama.cpp по умолчанию подставляет enable_thinking=true.
+    # Шаблон Qwen4 падает с ошибкой 500, если enable_thinking=true при
+    # reasoning_effort=off. Поэтому при off шлём false явно.
+    if [ "$eff" = "off" ]; then
+        send_enable="false"
+    fi
+
+    if [ -n "$send_enable" ] || [ -n "$send_preserve" ]; then
+        local kw
+        kw=$(python3 - "$send_enable" "$send_preserve" <<'PYEOF'
+import json, sys
+e, p = sys.argv[1], sys.argv[2]
+d = {}
+if e in ("true", "false"):
+    d["enable_thinking"] = (e == "true")
+if p in ("true", "false"):
+    d["preserve_thinking"] = (p == "true")
+print(json.dumps(d))
+PYEOF
+)
+        A+=( --chat-template-kwargs "$kw" )
+    fi
+
+    # Если thinking выключен — сэмплинг должен быть не-thinking (рекомендация Qwen).
+    # thinking: temp 1.0, top_p 0.95 | non-thinking: 0.7, 0.80, presence 1.5
+    local t="$Q4_TEMP" tp="$Q4_TOP_P" pp="$Q4_PRESENCE_PENALTY"
+    if [ "$eff" = "off" ] || [ "${Q4_ENABLE_THINKING:-}" = "false" ]; then
+        t="${Q4_TEMP_NOTHINK:-0.7}"
+        tp="${Q4_TOP_P_NOTHINK:-0.80}"
+        pp="${Q4_PRESENCE_PENALTY_NOTHINK:-1.5}"
+    fi
+
+    # --- сэмплинг ---
+    A+=( --temp "$t" --top-p "$tp" --top-k "$Q4_TOP_K" )
+    A+=( --min-p "$Q4_MIN_P" --presence-penalty "$pp" )
 
     # --- сравнительно новые ручки ---
     # КРИТИЧНО: ubatch <= 8 включает MoE-кэш внутри CUDA-графа (max_in_graph=8)

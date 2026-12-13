@@ -40,7 +40,21 @@ export Q4_TOP_P="0.95"
 export Q4_TOP_K="20"
 export Q4_MIN_P="0.0"
 export Q4_PRESENCE_PENALTY="0.0"
-export Q4_REASONING_EFFORT="high"                       # xhigh|high|low|off
+# --- Мышление (thinking) ------------------------------------------------
+# Шаблон Qwen4 принимает три независимых параметра:
+#   reasoning_effort   xhigh|high|low|off   — сколько думать
+#   enable_thinking    true|false           — включено ли вообще
+#   preserve_thinking  true|false           — хранить ли рассуждения между ходами
+#
+# effort=off  ==  thinking выключен (это один и тот же режим, два способа задать)
+# preserve_thinking=true расходует больше токенов, но модель «помнит» ход мысли
+# в многошаговых задачах (агенты, отладка).
+export Q4_REASONING_EFFORT="${Q4_REASONING_EFFORT:-high}"
+export Q4_ENABLE_THINKING="${Q4_ENABLE_THINKING:-}"       # пусто = не задавать
+export Q4_PRESERVE_THINKING="${Q4_PRESERVE_THINKING:-}"   # пусто = по умолчанию шаблона
+export Q4_REASONING_FORMAT="${Q4_REASONING_FORMAT:-deepseek}"  # deepseek|none
+export Q4_THINK_BUDGET="${Q4_THINK_BUDGET:-}"             # -1 безлимит, 0 выкл, N токенов
+export Q4_THINK_BUDGET_MSG="${Q4_THINK_BUDGET_MSG:-}"      # текст при исчерпании бюджета
 
 # --- Сервер ---------------------------------------------------------------
 export Q4_HOST="127.0.0.1"
