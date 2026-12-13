@@ -202,8 +202,8 @@ cmd_run() {
     while IFS= read -r f; do shards+=( --ple "$f" ); done < <(find "$dir" -maxdepth 1 -name '*.gguf' ! -name "$(basename "$first")" | sort)
 
     log "профиль=$profile  ctx=$(printf '%s ' "${args[@]}" | grep -o 'ctx-size [0-9]*' || echo '?')"
-    log "сервер: http://$Q4_HOST:$Q4_PORT  (ключ: $Q4_API_KEY)"
-    log "модель: $first"
+    log "сервер: http://$Q4_HOST:$Q4_PORT  (ключ: ${Q4_API_KEY:-нет})"
+    log "модель: $first  ->  в Studio видна как «${Q4_ALIAS:-$first}»"
 
     cd "$Q4_ROOT"
     exec "$bin/llama-server" \
@@ -256,6 +256,7 @@ main() {
         iso)    exec "$Q4_ROOT/scripts/iso.sh" "$@" ;;
         memtest) exec "$Q4_ROOT/scripts/memtest.sh" "$@" ;;
         info)  exec "$Q4_ROOT/scripts/info.sh" "$@" ;;
+        studio) exec "$Q4_ROOT/scripts/studio.sh" "$@" ;;
         *) cmd_help ;;
     esac
 }

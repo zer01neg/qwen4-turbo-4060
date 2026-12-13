@@ -116,7 +116,12 @@ q4_profile_args() {
     local A=()
 
     # --- база для всех профилей ---
-    A+=( --host "$Q4_HOST" --port "$Q4_PORT" --api-key "$Q4_API_KEY" )
+    A+=( --host "$Q4_HOST" --port "$Q4_PORT" )
+    # ключ только если он явно задан: на петле авторизация не нужна,
+    # а лишний --api-key ломает подключение из Studio (401)
+    [ -n "${Q4_API_KEY:-}" ] && A+=( --api-key "$Q4_API_KEY" )
+    # имя модели в /v1/models: по нему Studio находит модель в провайдере
+    [ -n "${Q4_ALIAS:-}" ] && A+=( --alias "$Q4_ALIAS" )
     A+=( --jinja )                          # обязателен: без него нет tool-calling и reasoning
     A+=( --threads "$Q4_THREADS" --threads-batch "$Q4_THREADS_BATCH" )
     A+=( --parallel "$par" --cont-batching )
@@ -199,10 +204,22 @@ q4_profile_args() {
     fi
 
     # --- Мышление (thinking / reasoning) ---------------------------------
-    # Шаблон Qwen4 понимает три параметра, они передаются через kwargs,
-    # а --reasoning-effort llama.cpp сам транслирует в reasoning_effort.
-    local eff="${Q4_REASONING_EFFORT:-high}"
-    A+=( --reasoning-effort "$eff" )
+    # ГЛАВНОЕ ПРАВИЛО: сервер не должен навязывать режим мышления.
+    #
+    # Шаблон Qwen4 падает с HTTP 500 при ПРОТИВОРЕЧИИ настроек:
+    #   enable_thinking=false  вместе с  reasoning_effort=high
+    #   ("Conflicting thinking settings")
+    #
+    # А Studio управляет thinking сама: когда ты выключаешь его в интерфейсе,
+    # она шлёт enable_thinking=false на каждый запрос. Если сервер при старте
+    # жёстко прописал reasoning_effort=high, получается ровно то противоречие
+    # -> каждый запрос падает 500, и «thinking не настраивается».
+    #
+    # Поэтому по умолчанию ставим 'default' (сервер молчит, решает шаблон
+    # и клиент), а жёсткое значение — только если ты сам его задал
+    # через Q4_REASONING_EFFORT (например, для CLI-работы без Studio).
+    local eff="${Q4_REASONING_EFFORT:-default}"
+    [ -n "$eff" ] && A+=( --reasoning-effort "$eff" )
 
     # Формат: deepseek -> рассуждения в отдельном поле reasoning_content,
     # не смешиваются с ответом. none -> остаются в тексте.
@@ -287,7 +304,16 @@ PYEOF
             ;;
         agent)
             ctx_fixed="${ctx:-32768}"
+            # здесь effort можно жать до high: профиль agent для работы без Studio
+            # (агенты/скрипты). Для Studio оставляй default, иначе получишь 500
+            # на каждый запрос с выключенным thinking.
+            A=( $(q4_args_remove --reasoning-effort "${A[@]}") )
             A+=( --reasoning-effort high )
+            ;;
+        studio)
+            # специально ничего не навязываем: thinking полностью управляется
+            # из интерфейса Studio (reasoning_effort / enable_thinking в запросе)
+            ctx_fixed="${ctx:-32768}"
             ;;
     esac
 

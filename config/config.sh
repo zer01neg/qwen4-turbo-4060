@@ -57,7 +57,7 @@ export Q4_PRESENCE_PENALTY="0.0"
 # effort=off  ==  thinking выключен (это один и тот же режим, два способа задать)
 # preserve_thinking=true расходует больше токенов, но модель «помнит» ход мысли
 # в многошаговых задачах (агенты, отладка).
-export Q4_REASONING_EFFORT="${Q4_REASONING_EFFORT:-high}"
+export Q4_REASONING_EFFORT="${Q4_REASONING_EFFORT:-default}"
 export Q4_ENABLE_THINKING="${Q4_ENABLE_THINKING:-}"       # пусто = не задавать
 export Q4_PRESERVE_THINKING="${Q4_PRESERVE_THINKING:-}"   # пусто = по умолчанию шаблона
 export Q4_REASONING_FORMAT="${Q4_REASONING_FORMAT:-deepseek}"  # deepseek|none
@@ -65,10 +65,22 @@ export Q4_THINK_BUDGET="${Q4_THINK_BUDGET:-}"             # -1 безлимит,
 export Q4_THINK_BUDGET_MSG="${Q4_THINK_BUDGET_MSG:-}"      # текст при исчерпании бюджета
 
 # --- Сервер ---------------------------------------------------------------
-# 127.0.0.1 — только локально. 0.0.0.0 — доступен из Docker/других программ
-# (нужно, чтобы Unsloth Studio и другие приложения видели сервер).
-# ВНИМАНИЕ: 0.0.0.0 открывает порт в локальную сеть — защищено API-ключом.
-export Q4_HOST="${Q4_HOST:-0.0.0.0}"
-export Q4_PORT="8080"
-export Q4_API_KEY="${Q4_API_KEY:-sk-local-qwen4}"
+# ВАЖНО про Unsloth Studio: Studio — обычный процесс на этой же машине,
+# в том же сетевом пространстве имён (проверено: net:[4026531833] у обоих).
+# Значит ему достаточно 127.0.0.1, и порт НЕ надо выставлять в локальную сеть.
+#
+# Почему раньше «в Studio не настраивалось»: лаунчер поднимал сервер
+# с --api-key, а в провайдере Studio ключ не был прописан -> 401 на каждый
+# запрос. Теперь по умолчанию сервер слушает только петлю и ключа не требует.
+#
+# Нужен доступ из Docker или с другого устройства? Тогда:
+#   Q4_HOST=0.0.0.0 Q4_API_KEY=sk-local-qwen4 ./q4 run
+# и этот же ключ вписать в Studio (Providers -> твоё подключение -> API key).
+export Q4_HOST="${Q4_HOST:-127.0.0.1}"
+export Q4_PORT="${Q4_PORT:-8080}"
+# пусто = без авторизации (безопасно, т.к. слушаем только петлю)
+export Q4_API_KEY="${Q4_API_KEY:-}"
+# Имя модели, которое увидит Studio в /v1/models. Без него там будет длинное
+# имя файла .gguf, и провайдер в Studio не найдёт модель.
+export Q4_ALIAS="${Q4_ALIAS:-qwen4}"
 export Q4_LOG_DIR="$Q4_ROOT/results"
