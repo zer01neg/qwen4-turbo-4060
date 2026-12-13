@@ -157,15 +157,35 @@ q4_profile_args() {
     #   ctx 32k + кэш 3072  -> 70.0
     #   ctx 32k + кэш 2560  -> 57.8 (кэш уже мал, эксперты чаще идут с CPU)
     #   ctx 64k + кэш 2048  -> 54.3
+    # Размер MoE-кэша. ВАЖНО: отдельный --ubatch-pp резервирует компьютерный буфер
+    # под большой ubatch (у нас +443 MiB при pp 512), и этот кусок VRAM отнимается
+    # у MoE-кэша. На ctx 32k сумма уже упирается в потолок, поэтому:pp512 требует
+    # ужать кэш с 3584 до 3072 (−7% tg), иначе CUDA OOM.
+    # Замерено на 4060 (ctx 32k, pp512): кэш 3584 -> OOM; 3072 -> tg 87.7, pp 772.
     local moe_cache="${Q4_MOE_CACHE:-auto}"
+    local pp_req="${Q4_UBATCH_PP:-0}"
+    [ "$pp_req" != "0" ] || pp_req=0
     if [ "$moe_cache" = "auto" ]; then
         if   [ "$ctx" -ge 49152 ]; then moe_cache=2048
-        elif [ "$ctx" -ge 32768 ]; then moe_cache=3584
+        elif [ "$ctx" -ge 32768 ]; then
+            # pp512 съедает ~450 MiB, их надо отдать из кэша экспертов
+            if [ "$pp_req" -ge 256 ]; then moe_cache=3072; else moe_cache=3584; fi
         else                            moe_cache=4096
         fi
     fi
+    # даже если кэш задан вручную, при большом pp на длинном ctx его надо ужать
+    if [ "$pp_req" -ge 256 ] && [ "$ctx" -ge 32768 ] && [ "$moe_cache" -gt 3072 ]; then
+        warn "ctx=$ctx + ubatch-pp=$pp_req: ужимаю MoE-кэш $moe_cache -> 3072 (иначе CUDA OOM)"
+        moe_cache=3072
+    fi
     A+=( --moe-cache-mib "$moe_cache" )
-    A+=( --moe-cache-cpu-share 0 )     # при ub<=8 это быстрее, чем 0.95
+    # При ub<=8 share 0 быстрее, чем 0.95. Но с большим --ubatch-pp граф перестаёт
+    # быть целиком "маленьким", и выгоднее отдавать часть промахов CPU-пути.
+    if [ "$pp_req" -ge 256 ]; then
+        A+=( --moe-cache-cpu-share 0.95 )
+    else
+        A+=( --moe-cache-cpu-share 0 )
+    fi
     A+=( --backend-sampling )
     A+=( --load-mode none )
     A+=( --n-gpu-layers 999 )
@@ -237,6 +257,14 @@ PYEOF
     # КРИТИЧНО: ubatch <= 8 включает MoE-кэш внутри CUDA-графа (max_in_graph=8)
     A+=( --ubatch-size "${Q4_UBATCH:-8}" )
     A+=( --batch-size 2048 )
+    # Отдельный ubatch НА ПРОМПТ (патч форка --ubatch-pp):
+    # prefill упирается в число запусков графа, а не в FLOPs.
+    # Замерено: 208 t/s -> 807 t/s, ценой -3% decode и +443 MiB VRAM.
+    # На ctx 32k бюджет VRAM жёстче, чем на 8k: там pp 512 уже не влезает
+    # вместе с кэшем 3584, поэтому значение подбирается профилем ниже.
+    if [ "${Q4_UBATCH_PP:-0}" != "0" ]; then
+        A+=( --ubatch-pp "$Q4_UBATCH_PP" )
+    fi
 
     case "$profile" in
         speed)
