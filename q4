@@ -197,9 +197,32 @@ cmd_run() {
         args=("${fixed[@]}" --ctx-size "$ctx")
     fi
 
-    # Остальные шары подключаем через --ple (alias --shard)
+    # Остальные шары подключаем через --ple (alias --shard).
+    # ВАЖНО: mmproj и прочие служебные файлы сюда попасть не должны —
+    # mmproj уходит отдельным --mmproj, а не как шард модели.
     local -a shards=()
-    while IFS= read -r f; do shards+=( --ple "$f" ); done < <(find "$dir" -maxdepth 1 -name '*.gguf' ! -name "$(basename "$first")" | sort)
+    while IFS= read -r f; do shards+=( --ple "$f" ); done < <(
+        find "$dir" -maxdepth 1 -name '*.gguf' ! -name "$(basename "$first")" \
+             ! -iname 'mmproj*' | sort)
+
+    # --- Зрение ---------------------------------------------------------
+    # Без этого файла любая картинка даёт server_error
+    # "image input is not supported ... provide the mmproj".
+    local -a mmproj=()
+    if [ "${Q4_MMPROJ:-auto}" != "off" ]; then
+        local mp="${Q4_MMPROJ:-auto}"
+        if [ "$mp" = "auto" ]; then
+            mp=$(find "$dir" -maxdepth 1 -iname 'mmproj*.gguf' 2>/dev/null | sort | head -1)
+        fi
+        if [ -n "$mp" ] && [ -f "$mp" ]; then
+            mmproj+=( --mmproj "$mp" )
+            # 860 MiB проектора в 8 GB VRAM — слишком дорого ради редких картинок
+            [ "${Q4_MMPROJ_CPU:-1}" = "1" ] && mmproj+=( --no-mmproj-offload )
+            log "зрение: $(basename "$mp")  ($( [ "${Q4_MMPROJ_CPU:-1}" = 1 ] && echo 'на CPU, VRAM не трогает' || echo 'на GPU' ))"
+        elif [ "${Q4_MMPROJ:-auto}" != "auto" ]; then
+            warn "Q4_MMPROJ=$Q4_MMPROJ — файл не найден"
+        fi
+    fi
 
     log "профиль=$profile  ctx=$(printf '%s ' "${args[@]}" | grep -o 'ctx-size [0-9]*' || echo '?')"
     log "сервер: http://$Q4_HOST:$Q4_PORT  (ключ: ${Q4_API_KEY:-нет})"
@@ -208,6 +231,7 @@ cmd_run() {
     cd "$Q4_ROOT"
     exec "$bin/llama-server" \
         --model "$first" \
+        "${mmproj[@]}" \
         "${shards[@]}" \
         "${args[@]}" \
         "$@"

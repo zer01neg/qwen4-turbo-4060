@@ -38,6 +38,18 @@ export Q4_REPO="${Q4_REPO:-unsloth/Qwen4-35B-A3B-GGUF}"
 export Q4_QUANT="${Q4_QUANT:-UD-IQ2_M}"                # дефолт под 8GB+32GB, см. профили
 export Q4_MODEL_DIR="$Q4_ROOT/models"
 
+# --- Зрение (mmproj) ------------------------------------------------------
+# Без mmproj модель физически не может читать картинки и отвечает:
+#   "image input is not supported ... you may need to provide the mmproj"
+# Сам шаблон Qwen4 умеет картинки (в нём есть image/image_url), т.е. дело
+# именно в отсутствующем файле-проекторе.
+#
+# Файл большой: BF16 ~860 MiB. В 8 GB VRAM ему тесно, а работает он только
+# при явной отправке картинки, поэтому по умолчанию считаем его на CPU
+# (--no-mmproj-offload): RAM это тянет, VRAM остаётся экспертам и контексту.
+export Q4_MMPROJ="${Q4_MMPROJ:-auto}"          # auto | путь | off
+export Q4_MMPROJ_CPU="${Q4_MMPROJ_CPU:-1}"      # 1 = зрение на CPU (не ест VRAM)
+
 # --- Профиль --------------------------------------------------------------
 export Q4_PROFILE="${Q4_PROFILE:-balanced}"
 

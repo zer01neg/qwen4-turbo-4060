@@ -171,7 +171,8 @@ q4_profile_args() {
     local pp_req="${Q4_UBATCH_PP:-0}"
     [ "$pp_req" != "0" ] || pp_req=0
     if [ "$moe_cache" = "auto" ]; then
-        if   [ "$ctx" -ge 49152 ]; then moe_cache=2048
+        if   [ "$ctx" -ge 98304 ]; then moe_cache=1536   # 128k: бюджет VRAM почти весь уходит под контекст+буфер
+        elif [ "$ctx" -ge 49152 ]; then moe_cache=2048
         elif [ "$ctx" -ge 32768 ]; then
             # pp512 съедает ~450 MiB, их надо отдать из кэша экспертов
             if [ "$pp_req" -ge 256 ]; then moe_cache=3072; else moe_cache=3584; fi
@@ -215,10 +216,21 @@ q4_profile_args() {
     # жёстко прописал reasoning_effort=high, получается ровно то противоречие
     # -> каждый запрос падает 500, и «thinking не настраивается».
     #
-    # Поэтому по умолчанию ставим 'default' (сервер молчит, решает шаблон
-    # и клиент), а жёсткое значение — только если ты сам его задал
-    # через Q4_REASONING_EFFORT (например, для CLI-работы без Studio).
+    # Поэтому по умолчанию 'default' (сервер молчит, решает шаблон и клиент).
+    #
+    # Шаблон Qwen4 принимает РОВНО четыре значения:
+    #     xhigh | high | low | off
+    # Всё остальное (medium, minimal, max, none) шаблон отвергает исключением —
+    # именно поэтому в Studio видно 4 варианта. Похожие написания приводим.
     local eff="${Q4_REASONING_EFFORT:-default}"
+    case "$eff" in
+        xhigh|high|low|off|default) ;;
+        medium)  eff=high  ;;   # medium ближе к high по количеству рассуждений
+        minimal) eff=low   ;;
+        max)     eff=xhigh ;;
+        none)    eff=off   ;;
+        *)       eff=default ;;
+    esac
     [ -n "$eff" ] && A+=( --reasoning-effort "$eff" )
 
     # Формат: deepseek -> рассуждения в отдельном поле reasoning_content,
@@ -313,7 +325,15 @@ PYEOF
         studio)
             # специально ничего не навязываем: thinking полностью управляется
             # из интерфейса Studio (reasoning_effort / enable_thinking в запросе)
-            ctx_fixed="${ctx:-32768}"
+            #
+            # Контекст больше остальных профилей: 128k почти ничего не стоит,
+            # потому что KV-кэш есть только у 11 слоёв из 41, а остальные 30 —
+            # рекуррентные (SSM), их состояние от длины контекста не зависит.
+            # 128k в 4-битном KV = всего 792 MiB.
+            ctx_fixed="${ctx:-131072}"
+            A=( $(q4_args_remove --cache-type-k "${A[@]}") )
+            A=( $(q4_args_remove --cache-type-v "${A[@]}") )
+            A+=( --cache-type-k q4_0 --cache-type-v q4_0 )
             ;;
     esac
 
