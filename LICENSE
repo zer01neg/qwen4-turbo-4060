@@ -19,11 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Движок llama.cpp (каталог engine/) распространяется под лицензией MIT,
-авторства The ggml authors — https://github.com/ggml-org/llama.cpp
-
-Модель Qwen4-35B-A3B распространяется под Apache License 2.0,
-авторства Alibaba Qwen — https://huggingface.co/Qwen/Qwen4-35B-A3B

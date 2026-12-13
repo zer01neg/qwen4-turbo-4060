@@ -1,0 +1,28 @@
+# NOTICE
+
+## Что здесь чьё
+
+Этот репозиторий содержит **обвязку** вокруг llama.cpp: лаунчер, конфиги,
+скрипты замеров и патчи. Сам движок здесь не лежит — его клонирует
+`bootstrap.sh`.
+
+| Компонент | Автор | Лицензия |
+|---|---|---|
+| Этот репозиторий (q4, lib/, scripts/, patches/, config/) | zer01neg | MIT — см. `LICENSE` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) (каталог `engine/`) | The ggml authors | MIT |
+| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (веса модели) | Alibaba Qwen | Apache 2.0 |
+| [GGUF-кванты](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) (UD-IQ2_M и др.) | Unsloth | Apache 2.0 (по модели) |
+
+## Важно
+
+- **Модель не входит в репозиторий.** Она скачивается скриптом `./q4 fetch`
+  с Hugging Face и подчиняется лицензии Apache 2.0.
+- **Движок не входит в репозиторий.** Он клонируется с GitHub и подчиняется MIT.
+- Патч `patches/01-gpu-autotune.sh` модифицирует `common/arg.cpp` llama.cpp.
+  Это производная работа в смысле MIT — она распространяется на тех же условиях.
+
+## Ссылки
+
+- llama.cpp: https://github.com/ggml-org/llama.cpp
+- Qwen4: https://huggingface.co/Qwen/Qwen4-35B-A3B
+- Кванты Unsloth: https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF
