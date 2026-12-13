@@ -57,7 +57,10 @@ export Q4_THINK_BUDGET="${Q4_THINK_BUDGET:-}"             # -1 безлимит,
 export Q4_THINK_BUDGET_MSG="${Q4_THINK_BUDGET_MSG:-}"      # текст при исчерпании бюджета
 
 # --- Сервер ---------------------------------------------------------------
-export Q4_HOST="127.0.0.1"
+# 127.0.0.1 — только локально. 0.0.0.0 — доступен из Docker/других программ
+# (нужно, чтобы Unsloth Studio и другие приложения видели сервер).
+# ВНИМАНИЕ: 0.0.0.0 открывает порт в локальную сеть — защищено API-ключом.
+export Q4_HOST="${Q4_HOST:-0.0.0.0}"
 export Q4_PORT="8080"
 export Q4_API_KEY="${Q4_API_KEY:-sk-local-qwen4}"
 export Q4_LOG_DIR="$Q4_ROOT/results"
