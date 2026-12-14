@@ -1,0 +1,19 @@
+# ============================================================================
+#  СТОП-GPU.desktop — кнопка аварийного стопа на рабочем столе
+#
+#  Установка:  ./install-panic-button.sh
+#  После этого на «Рабочем столе» появится значок «СТОП GPU».
+#  Двойной клик — всё, что запущено, останавливается.
+# ============================================================================
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=СТОП GPU — аварийный
+Name[en]=STOP GPU — panic
+Comment=Убить все llama-server и разгрузить видеокарту
+Comment[en]=Kill every llama-server and unload the GPU
+Exec=/usr/bin/python3 "/home/blbl-linux-blxbl/Рабочий стол/qwen4-turbo-4060/panic-window.py"
+Icon=process-stop
+Terminal=false
+Categories=System;Utility;
+StartupNotify=true

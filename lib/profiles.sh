@@ -126,9 +126,55 @@ q4_profile_args() {
     A+=( --threads "$Q4_THREADS" --threads-batch "$Q4_THREADS_BATCH" )
     A+=( --parallel "$par" --cont-batching )
     A+=( --flash-attn on )                  # FA обязателен для MoE-скорости и KV-экономии
-    A+=( --cache-type-k q8_0 --cache-type-v q8_0 )
     A+=( --no-context-shift )                # ломает кеш; лучше явный сброс
+
+    # Реальный контекст нужен ДО выбора KV и MoE-кэша, иначе они считаются
+    # от пустого значения. Здесь та же логика дефолтов, что и в case ниже;
+    # сам case её потом только уточняет (там те же числа).
     local ctx_fixed="$ctx"                    # контекст задаётся ровно один раз, в конце
+    # Дефолтный контекст зависит от объёма VRAM, потому что на RX 6800
+    # потолок жёсткий: замерено на IQ2_M с ВСЕМИ экспертами на GPU:
+    #   ctx 16384  -> 60.7 tok/s   VRAM 16078
+    #   ctx 19456  -> 61.1 tok/s   VRAM 16153   <-- последний "быстрый"
+    #   ctx 20480  -> 41.3 tok/s   VRAM 16029   <-- уже выплёскивается
+    #   ctx 24576  -> 41.4 tok/s
+    #   ctx 32768 (q8 KV) -> 40.6
+    # С 4-битным KV тот же 32k работает нормально:
+    #   ctx 32768 (q4 KV) -> 57.6 tok/s   VRAM 16055
+    #   ctx 49152 (q4 KV) -> 39.3         <-- опять выплеснулось
+    # Поэтому на 16 GB: 32k + q4_0 KV = лучший компромисс.
+    local vram_ctx="${Q4_DETECTED_VRAM:-8188}"
+    if [ "$vram_ctx" -ge 15000 ]; then
+        local ctx_big="${Q4_CTX_16G:-32768}"
+        case "$profile" in
+            speed)   ctx_fixed="${ctx:-8192}"        ;;
+            longctx) ctx_fixed="${ctx:-49152}"       ;;
+            studio)  ctx_fixed="${ctx:-$ctx_big}"    ;;
+            *)       ctx_fixed="${ctx:-$ctx_big}"    ;;
+        esac
+    else
+        case "$profile" in
+            speed)    ctx_fixed="${ctx:-8192}"   ;;
+            longctx)  ctx_fixed="${ctx:-65536}"  ;;
+            studio)   ctx_fixed="${ctx:-131072}" ;;
+            *)        ctx_fixed="${ctx:-32768}"  ;;
+        esac
+    fi
+
+    # KV-тип: от длины контекста зависит напрямую.
+    # Цена KV у этой модели низкая (KV-кэш только у 11 слоёв из 41):
+    #   q8_0: 11.3 KiB/токен -> 32k = 363 MiB, 128k = 1452 MiB
+    #   q4_0:  6.2 KiB/токен -> 32k = 198 MiB, 128k =  792 MiB
+    # На 8 GB до 64k хватает q8_0; выше — ужимаем.
+    # На 16 GB порог другой: VRAM забит экспертами почти под край, поэтому
+    # 32k с q8_0 там уже не влезает (40.6 tok/s), а с q4_0 — влезает (57.6).
+    local kv_thresh=98304
+    [ "$vram_ctx" -ge 15000 ] && kv_thresh=16384
+    if [ "$ctx_fixed" -ge "$kv_thresh" ]; then
+        A+=( --cache-type-k q4_0 --cache-type-v q4_0 )
+    else
+        A+=( --cache-type-k q8_0 --cache-type-v q8_0 )
+    fi
     A+=( --ctx-checkpoints 8 )               # быстрая перемотка в длинном чате без пересчёта
     A+=( --cache-reuse 256 )                 # переиспользуем общий префикс между запросами
     A+=( --metrics --slots )                 # без --no-webui: встроенный UI удобен
@@ -136,25 +182,40 @@ q4_profile_args() {
     # --- engram (10.7GB таблица) читаем с диска по требованию ---
     A+=( --lazy-mode on )
 
-    # --- MoE-раскладка: ОПТИМУМ, найденный 60+ замерами на этой машине ---
-    # Полная картина (IQ2_M, ctx 16384, медианы, results/*.csv):
-    #   baseline без всего                     48.6 tok/s
+    # --- MoE-раскладка ---
+    #
+    # ДВА РЕЖИМА, и выбор зависит от объёма VRAM. Это главное открытие
+    # на RX 6800: схема с --cpu-moe, оптимальная для 8 GB, на 16 GB
+    # РЕЖЕТ СКОРОСТЬ ПОЧТИ ВДВОЕ.
+    #
+    # Замерено на RX 6800 16 GB (Vulkan, ctx 8192, медианы):
+    #   --cpu-moe + кэш 12000      34.6 tok/s   GPU busy 71%  84W
+    #   --n-cpu-moe 20            25.9 tok/s   GPU busy 60%  55W
+    #   --n-cpu-moe 12            27.8 tok/s   GPU busy 64%  67W
+    #   --n-cpu-moe 0  (всё GPU)  60.9 tok/s   GPU busy 85%  136W  <-- ЛУЧШИЙ
+    #
+    # Почему: --cpu-moe гонит 36 из 40 слоёв экспертов на CPU. На 8 GB
+    # это вынужденно (там эксперты не влезают), на 16 GB — просто простой
+    # видеокарты. Видно по gpu_busy_percent: 71% против 85%.
+    #
+    # Для 8 GB оставляем старую схему: она там выигрывала 60+ замерами
+    # (см. историю ниже). Для >=15 GB — всё на GPU.
+    #   baseline без всего                     48.6 tok/s   (RTX 4060)
     #   --cpu-moe                              28.7  (ХУЖЕ baseline!)
-    #   --cpu-moe + share 0.95                 28.6
-    #   --cpu-moe + кэш 4096 + share 0.95      52.9  (ub 256)
+    #   --cpu-moe + кэш 4096 + share 0.95      52.9
     #   + MTP d2                               66.0
     #   + backend-sampling + ub 512 + thr 8    72.4
-    #   + share 0 + ub 8                       78.2  <-- ЛУЧШИЙ
-    # Ключевые открытия:
-    # 1) MoE-кэш РАБОТАЕТ ВНУТРИ CUDA-ГРАФА при ubatch <= 8
-    #    (в llama-moe-cache.cpp: static constexpr int64_t max_in_graph = 8).
-    #    Тогда нет остановок графа и синхронизаций -> большой прирост.
-    # 2) При ubatch <= 8 нужен share 0 (не 0.95): кэш успевает, а CPU-путь
-    #    наоборот ломает граф. При больших ubatch всё наоборот.
-    # 3) -t 8 (4 физ. ядра + HT) лучше, чем -t 11: на offload-MoE лишние
-    #    потоки дерутся за FPU. -t 6 и -t 12 вообще падают.
-    # 4) backend-sampling экономит CPU-время на сэмплинге.
-    A+=( --cpu-moe )
+    #   + share 0 + ub 8                       78.2  <-- ЛУЧШИЙ для 8 GB
+    local vram_moe="${Q4_DETECTED_VRAM:-8188}"
+    local all_on_gpu=0
+    [ "$vram_moe" -ge 15000 ] && all_on_gpu=1
+
+    if [ "$all_on_gpu" = "1" ]; then
+        # Все эксперты в VRAM, MoE-кэш не нужен вообще.
+        A+=( --n-cpu-moe 0 )
+    else
+        A+=( --cpu-moe )
+    fi
     # Размер кэша зависит от контекста — иначе OOM (проверено):
     #   ctx 16k + кэш 4096  -> 75.0 tok/s, влезает
     #   ctx 32k + кэш 4096  -> OOM
@@ -167,30 +228,56 @@ q4_profile_args() {
     # у MoE-кэша. На ctx 32k сумма уже упирается в потолок, поэтому:pp512 требует
     # ужать кэш с 3584 до 3072 (−7% tg), иначе CUDA OOM.
     # Замерено на 4060 (ctx 32k, pp512): кэш 3584 -> OOM; 3072 -> tg 87.7, pp 772.
+    #
+    # ctx здесь ещё может быть ПУСТЫМ: если пользователь не задал --ctx,
+    # реальный размер выбирает сам профиль ниже, в case. Поэтому берём
+    # дефолт из Q4_CTX_FALLBACK, чтобы не сравнивать пустоту с числом.
+    local ctx_eff="$ctx_fixed"
     local moe_cache="${Q4_MOE_CACHE:-auto}"
     local pp_req="${Q4_UBATCH_PP:-0}"
     [ "$pp_req" != "0" ] || pp_req=0
     if [ "$moe_cache" = "auto" ]; then
-        if   [ "$ctx" -ge 98304 ]; then moe_cache=1536   # 128k: бюджет VRAM почти весь уходит под контекст+буфер
-        elif [ "$ctx" -ge 49152 ]; then moe_cache=2048
-        elif [ "$ctx" -ge 32768 ]; then
-            # pp512 съедает ~450 MiB, их надо отдать из кэша экспертов
-            if [ "$pp_req" -ge 256 ]; then moe_cache=3072; else moe_cache=3584; fi
-        else                            moe_cache=4096
+        # Бюджет VRAM зависит от карты. Цифры — сколько MiB оставить
+        # MoE-кэшу экспертов после контекста и compute-буфера.
+        local vram="${Q4_DETECTED_VRAM:-8188}"
+        if [ "$vram" -ge 15000 ]; then
+            # 16 GB (RX 6800 и подобные): экспертов можно держать почти вс„
+            case "$ctx_eff" in
+                *) [ "$ctx_eff" -ge 98304 ] && moe_cache=11264 || moe_cache=12288 ;;
+            esac
+            # всё равно оставляем запас: Vulkan резервирует больше, чем CUDA
+            [ "$pp_req" -ge 256 ] && moe_cache=$(( moe_cache - 1024 ))
+        else
+            # 8 GB (RTX 4060): тесно, каждый MiB на счёту
+            if   [ "$ctx_eff" -ge 98304 ]; then moe_cache=1536
+            elif [ "$ctx_eff" -ge 49152 ]; then moe_cache=2048
+            elif [ "$ctx_eff" -ge 32768 ]; then
+                if [ "$pp_req" -ge 256 ]; then moe_cache=3072; else moe_cache=3584; fi
+            else                            moe_cache=4096
+            fi
         fi
     fi
-    # даже если кэш задан вручную, при большом pp на длинном ctx его надо ужать
-    if [ "$pp_req" -ge 256 ] && [ "$ctx" -ge 32768 ] && [ "$moe_cache" -gt 3072 ]; then
-        warn "ctx=$ctx + ubatch-pp=$pp_req: ужимаю MoE-кэш $moe_cache -> 3072 (иначе CUDA OOM)"
+    # При большом pp на длинном ctx кэш надо ужать — но только на 8 GB.
+    # На 16 GB (RX 6800) места хватает, и ужимать там бессмысленно.
+    local vram_all="${Q4_DETECTED_VRAM:-8188}"
+    if [ "$pp_req" -ge 256 ] && [ "$ctx_eff" -ge 32768 ] && \
+       [ "$moe_cache" -gt 3072 ] && [ "$vram_all" -lt 15000 ]; then
+        echo "  [!] ctx=$ctx_eff + ubatch-pp=$pp_req: ужимаю MoE-кэш $moe_cache -> 3072 (иначе OOM)" >&2
         moe_cache=3072
     fi
-    A+=( --moe-cache-mib "$moe_cache" )
-    # При ub<=8 share 0 быстрее, чем 0.95. Но с большим --ubatch-pp граф перестаёт
-    # быть целиком "маленьким", и выгоднее отдавать часть промахов CPU-пути.
-    if [ "$pp_req" -ge 256 ]; then
-        A+=( --moe-cache-cpu-share 0.95 )
+    if [ "$all_on_gpu" = "1" ]; then
+        # Кэш экспертов не нужен: все эксперты уже в VRAM.
+        # Флаг --moe-cache-mib здесь только резервирует память зря.
+        :
     else
-        A+=( --moe-cache-cpu-share 0 )
+        A+=( --moe-cache-mib "$moe_cache" )
+        # При ub<=8 share 0 быстрее, чем 0.95. Но с большим --ubatch-pp граф перестаёт
+        # быть целиком "маленьким", и выгоднее отдавать часть промахов CPU-пути.
+        if [ "$pp_req" -ge 256 ]; then
+            A+=( --moe-cache-cpu-share 0.95 )
+        else
+            A+=( --moe-cache-cpu-share 0 )
+        fi
     fi
     A+=( --backend-sampling )
     A+=( --load-mode none )
@@ -297,7 +384,7 @@ PYEOF
 
     case "$profile" in
         speed)
-            ctx_fixed="${ctx:-8192}"
+            ctx_fixed="${ctx:-$([ "$vram_ctx" -ge 15000 ] && echo 8192 || echo 8192)}"
             A=( $(q4_args_remove --spec-draft-n-max "${A[@]}") )
             A+=( --spec-draft-n-max 3 )      # агрессивнее draft -> выше риск на prose
             A=( $(q4_args_remove --ubatch-size "${A[@]}") )
@@ -307,7 +394,7 @@ PYEOF
             ctx_fixed="${ctx:-32768}"        # дефолт под 8GB+32GB: 32k, MTP depth 2, q8 KV
             ;;
         longctx)
-            ctx_fixed="${ctx:-65536}"
+            ctx_fixed="${ctx:-$([ "$vram_ctx" -ge 15000 ] && echo 49152 || echo 65536)}"
                     A=( $(q4_args_remove --cache-type-k "${A[@]}") )
             A=( $(q4_args_remove --cache-type-v "${A[@]}") )
             A+=( --cache-type-k q4_0 --cache-type-v q4_0 )   # KV в 4 бита -> вдвое больше контекста
@@ -326,11 +413,11 @@ PYEOF
             # специально ничего не навязываем: thinking полностью управляется
             # из интерфейса Studio (reasoning_effort / enable_thinking в запросе)
             #
-            # Контекст больше остальных профилей: 128k почти ничего не стоит,
-            # потому что KV-кэш есть только у 11 слоёв из 41, а остальные 30 —
-            # рекуррентные (SSM), их состояние от длины контекста не зависит.
-            # 128k в 4-битном KV = всего 792 MiB.
-            ctx_fixed="${ctx:-131072}"
+            # На 8 GB: 128k почти ничего не стоит, потому что KV-кэш есть только
+            # у 11 слоёв из 41, а остальные 30 — рекуррентные (SSM).
+            # На 16 GB — наоборот: VRAM забит экспертами, и потолок жёсткий
+            # (замерено: 19k = 61 tok/s, 20k = 41 tok/s), поэтому там 32k.
+            ctx_fixed="${ctx:-$([ "$vram_ctx" -ge 15000 ] && echo 32768 || echo 131072)}"
             A=( $(q4_args_remove --cache-type-k "${A[@]}") )
             A=( $(q4_args_remove --cache-type-v "${A[@]}") )
             A+=( --cache-type-k q4_0 --cache-type-v q4_0 )

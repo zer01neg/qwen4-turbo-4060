@@ -28,8 +28,18 @@ err()  { printf "${ER}[err]${N} %s\n" "$*" >&2; }
 #  Пути
 # ---------------------------------------------------------------------------
 q4_bin_dir() {
+    local be="${Q4_DETECTED_BACKEND:-$(q4_hw_detect_backend)}"
     local c
-    for c in "$Q4_ROOT/bin/linux-cuda" "$Q4_ROOT/bin/linux-cpu" "$Q4_ROOT/engine/build-cuda/bin" "$Q4_ROOT/engine/build-cpu/bin"; do
+    # порядок зависит от бэкенда: сначала родной
+    case "$be" in
+        vulkan) local order=( "$Q4_ROOT/bin/linux-vulkan" "$Q4_ROOT/engine/build-vk/bin" \
+                             "$Q4_ROOT/bin/linux-cuda" "$Q4_ROOT/engine/build-cuda/bin" ) ;;
+        cuda)   local order=( "$Q4_ROOT/bin/linux-cuda" "$Q4_ROOT/engine/build-cuda/bin" \
+                             "$Q4_ROOT/bin/linux-vulkan" "$Q4_ROOT/engine/build-vk/bin" ) ;;
+        *)      local order=( "$Q4_ROOT/bin/linux-cpu" "$Q4_ROOT/engine/build-cpu/bin" ) ;;
+    esac
+    order+=( "$Q4_ROOT/bin/linux-cpu" "$Q4_ROOT/engine/build-cpu/bin" )
+    for c in "${order[@]}"; do
         [ -x "$c/llama-server" ] && { echo "$c"; return 0; }
     done
     return 1
@@ -170,7 +180,11 @@ cmd_run() {
     # Она лучше статического --n-cpu-moe, потому что решение принимается
     # на каждом токене (горячие эксперты остаются в VRAM).
     if [ -z "$ncpu" ]; then
-        if [ "${Q4_DETECTED_VRAM:-0}" -gt 0 ] && [ "${Q4_DETECTED_VRAM:-0}" -lt 12000 ]; then
+        if [ "${Q4_DETECTED_VRAM:-0}" -ge 15000 ]; then
+            # 16 GB: эксперты влезают целиком, --cpu-moe только тормозит
+            ncpu="gpu"
+            log "раскладка: все эксперты на GPU (VRAM ${Q4_DETECTED_VRAM} MiB)"
+        elif [ "${Q4_DETECTED_VRAM:-0}" -gt 0 ] && [ "${Q4_DETECTED_VRAM:-0}" -lt 12000 ]; then
             ncpu="cache"
             log "раскладка: --cpu-moe + MoE-кэш (стратегия для ${Q4_DETECTED_VRAM} MiB VRAM)"
         elif [ "${Q4_PLAN_GPU_MOE:-0}" -gt 0 ]; then
@@ -183,8 +197,11 @@ cmd_run() {
     fi
 
     # Собираем аргументы
+    # ВАЖНО: передаём ctx как есть (может быть пустым), чтобы дефолт
+    # выбрал САМ профиль. Раньше здесь стояло "${ctx:-32768}", и оно
+    # перебивало профильные дефолты (studio хотел 128k, а получал 32k).
     local -a args
-    mapfile -t args < <(q4_profile_args "$profile" "${ctx:-32768}" "$ncpu" "$par")
+    mapfile -t args < <(q4_profile_args "$profile" "$ctx" "$ncpu" "$par")
 
     # --ctx-size задан в профиле; пользовательский --ctx важнее
     if [ -n "$ctx" ]; then
