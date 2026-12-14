@@ -156,7 +156,7 @@ q4_profile_args() {
         case "$profile" in
             speed)    ctx_fixed="${ctx:-8192}"   ;;
             longctx)  ctx_fixed="${ctx:-65536}"  ;;
-            studio)   ctx_fixed="${ctx:-131072}" ;;
+            studio)   ctx_fixed="${ctx:-32768}"  ;;
             *)        ctx_fixed="${ctx:-32768}"  ;;
         esac
     fi
@@ -417,7 +417,11 @@ PYEOF
             # у 11 слоёв из 41, а остальные 30 — рекуррентные (SSM).
             # На 16 GB — наоборот: VRAM забит экспертами, и потолок жёсткий
             # (замерено: 19k = 61 tok/s, 20k = 41 tok/s), поэтому там 32k.
-            ctx_fixed="${ctx:-$([ "$vram_ctx" -ge 15000 ] && echo 32768 || echo 131072)}"
+            # На 8 GB: 32k — замеренный оптимум для studio (75.0 tok/s при
+            # кэше 4096). 128k там оставлял кэшу всего 1536 MiB, и скорость
+            # падала до 54. Кому нужен большой контекст — профиль longctx
+            # или явный --ctx.
+            ctx_fixed="${ctx:-$([ "$vram_ctx" -ge 15000 ] && echo 32768 || echo 32768)}"
             A=( $(q4_args_remove --cache-type-k "${A[@]}") )
             A=( $(q4_args_remove --cache-type-v "${A[@]}") )
             A+=( --cache-type-k q4_0 --cache-type-v q4_0 )
